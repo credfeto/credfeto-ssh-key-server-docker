@@ -24,6 +24,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - git-backup image is published to ghcr.io/credfeto/ssh-key-server-git-backup so watchtower updates it
 - Host egress firewall is one atomic nftables table (`inet key_egress`) instead of firewalld policies
+- Use shared commit action in update-egress-ranges workflow instead of git-auto-commit-action
 ### Deprecated
 ### Removed
 - Removed unused .NET src/global.json and template solution src/Credfeto.Template.slnx
