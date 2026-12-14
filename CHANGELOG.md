@@ -19,6 +19,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Fixed
 - The egress script takes a lock and uses a unique temp file so concurrent runs no longer fail
 - Firewall: resolved CDN-fronted destinations stay allowed for 7 days after last seen
+- Set persist-credentials on checkout steps and fix zizmor findings
 ### Changed
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - git-backup image is published to ghcr.io/credfeto/ssh-key-server-git-backup so watchtower updates it
