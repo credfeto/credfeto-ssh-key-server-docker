@@ -104,11 +104,11 @@ The `git-backup` sidecar backs up the key data to a private GitHub repository us
 
 `install` (and so `update`) runs `firewall/configure`, which locks the key server down for ingress and egress, the same way as the DNS and monitoring servers:
 
-| Filter                                | Traffic                     | Allowed                                                                                                                                                                       |
-|---------------------------------------|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `key_ingress` (nftables)              | LAN -> published ports      | the HTTP and HTTPS ports (tcp and udp) from the reverse proxies only, since every host's sshd looks keys up through `keys.markridgwell.com`                                     |
-| `host_out` (nftables `key_egress`)     | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies, journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, chaotic-aur, pkgstats, the Arch WKD, ICMP |
-| `docker_fwd` (nftables `key_egress`)   | containers -> outside world | DNS, HTTPS to the proxies, GitHub over SSH (git-backup) and HTTPS, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                           |
+| Filter                               | Traffic                     | Allowed                                                                                                                                                                                     |
+|--------------------------------------|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `key_ingress` (nftables)             | LAN -> published ports      | the HTTP and HTTPS ports (tcp and udp) from the reverse proxies only, since every host's sshd looks keys up through `keys.markridgwell.com`                                                 |
+| `host_out` (nftables `key_egress`)   | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies, journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, chaotic-aur, pkgstats, the Arch WKD, ICMP |
+| `docker_fwd` (nftables `key_egress`) | containers -> outside world | DNS, HTTPS to the proxies, GitHub over SSH (git-backup) and HTTPS, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                                          |
 
 SSH to the host is left to the host's base configuration.
 
@@ -116,8 +116,8 @@ Ingress is an nftables table of its own (`firewall/ingress.nft.template`, loaded
 
 Two timers keep it current:
 
-* `keys-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-* `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
+- `keys-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
+- `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 
