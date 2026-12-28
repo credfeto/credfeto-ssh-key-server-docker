@@ -52,7 +52,7 @@ These scripts manage the keys held by the running `ssh-key-server` container. Ea
 ## Secrets
 
 - `install` generates a `.env` file (git-ignored) containing `CHALLENGE_HMAC_SECRET`, a random value passed to the container as `Challenge__HmacSecret`, if one does not already exist. It is never overwritten once created.
-- `install` and `update` both refuse to run if `.env` is missing or `CHALLENGE_HMAC_SECRET` is unset — `update` never generates it, so a missing `.env` on an existing deployment means `install` needs to be run first.
+- `install` and `update` both refuse to run if `.env` is missing or `CHALLENGE_HMAC_SECRET` is unset - `update` never generates it, so a missing `.env` on an existing deployment means `install` needs to be run first.
 - `docker-compose.yml` requires `CHALLENGE_HMAC_SECRET` to be set and will refuse to start otherwise.
 
 ## Backup
