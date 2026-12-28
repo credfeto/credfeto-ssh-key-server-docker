@@ -1,5 +1,6 @@
 FROM alpine:3.24
 
+# hadolint ignore=DL3018
 RUN apk add --no-cache git openssh-client rsync \
     && addgroup -S -g 1654 backup \
     && adduser -S -D -u 1654 -G backup -h /home/backup backup \
