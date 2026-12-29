@@ -1,16 +1,5 @@
 ---
 services:
-  watchtower:
-    image: nickfedor/watchtower:latest
-    container_name: watchtower
-    restart: always
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      WATCHTOWER_NOTIFICATIONS_HOSTNAME: ssh-key-server
-      # Watchtower expects this interval in seconds.
-      WATCHTOWER_POLL_INTERVAL: 60
-
   ssh-key-server:
     image: ${SSH_KEY_SERVER_IMAGE:-ghcr.io/credfeto/ssh-key-server:latest}
     container_name: ssh-key-server
@@ -28,7 +17,7 @@ services:
 
   git-backup:
     # Built and published by .github/workflows/build-git-backup-docker-image.yml
-    # whenever git-backup/ changes, so watchtower can update it like the others.
+    # whenever git-backup/ changes, so ./update (keys-update.timer) updates it like the others.
     image: ghcr.io/credfeto/ssh-key-server-git-backup:latest
     container_name: git-backup
     restart: always

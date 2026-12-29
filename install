@@ -20,9 +20,22 @@ IPV4_PRIVATE_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
 # shellcheck disable=SC2086 # intentional word splitting over a fixed space-separated list
 IPV6_PRIVATE_RANGES="fc00::/7 fe80::/10"
 
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
+
+# Root (./update from keys-update.timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 ensure_prerequisites() {
     command -v docker >/dev/null 2>&1 || die "docker is required"
-    command -v sudo >/dev/null 2>&1 || die "sudo is required"
+    is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
 }
 
 ensure_env_file() {
@@ -84,22 +97,22 @@ ensure_backup_settings() {
 
     [ -n "${BACKUP_SSH_KEY}" ] || die "BACKUP_SSH_KEY is not set in ${ENV_FILE} - set it to the path of the backup deploy key"
     [ -n "${BACKUP_REPO}" ] || die "BACKUP_REPO is not set in ${ENV_FILE} - set it to the backup repository SSH URL"
-    sudo test -f "${BACKUP_SSH_KEY}" || die "BACKUP_SSH_KEY file ${BACKUP_SSH_KEY} does not exist"
+    as_root test -f "${BACKUP_SSH_KEY}" || die "BACKUP_SSH_KEY file ${BACKUP_SSH_KEY} does not exist"
 
     ensure_env_default BACKUP_GIT_NAME "ssh-key-server-backup"
     ensure_env_default BACKUP_GIT_EMAIL "ssh-key-server-backup@users.noreply.github.com"
     ensure_env_default BACKUP_INTERVAL_SECONDS "300"
 
     # The backup sidecar runs as the app UID and ssh rejects keys readable by anyone else.
-    sudo chown "${APP_UID}:${APP_GID}" "${BACKUP_SSH_KEY}" || die "Failed to update ownership on ${BACKUP_SSH_KEY}"
-    sudo chmod 600 "${BACKUP_SSH_KEY}" || die "Failed to update permissions on ${BACKUP_SSH_KEY}"
+    as_root chown "${APP_UID}:${APP_GID}" "${BACKUP_SSH_KEY}" || die "Failed to update ownership on ${BACKUP_SSH_KEY}"
+    as_root chmod 600 "${BACKUP_SSH_KEY}" || die "Failed to update permissions on ${BACKUP_SSH_KEY}"
 }
 
 allow_ipv4() {
     subnet="$1"
     port="$2"
     protocol="$3"
-    sudo firewall-cmd --permanent \
+    as_root firewall-cmd --permanent \
         --add-rich-rule="rule family='ipv4' source address='${subnet}' port port='${port}' protocol='${protocol}' accept" \
         >/dev/null || die "Failed to add ipv4 firewall rule for ${port}/${protocol} from ${subnet}"
 }
@@ -108,7 +121,7 @@ allow_ipv6() {
     subnet="$1"
     port="$2"
     protocol="$3"
-    sudo firewall-cmd --permanent \
+    as_root firewall-cmd --permanent \
         --add-rich-rule="rule family='ipv6' source address='${subnet}' port port='${port}' protocol='${protocol}' accept" \
         >/dev/null || die "Failed to add ipv6 firewall rule for ${port}/${protocol} from ${subnet}"
 }
@@ -139,7 +152,7 @@ ensure_firewall() {
     open_port_for_private_networks "${HTTPS_PORT}" tcp
     open_port_for_private_networks "${HTTPS_PORT}" udp
 
-    sudo firewall-cmd --reload >/dev/null || die "Failed to reload firewalld"
+    as_root firewall-cmd --reload >/dev/null || die "Failed to reload firewalld"
 }
 
 ensure_cert_dir() {
@@ -186,18 +199,18 @@ ensure_certificate() {
     rm -rf "${cert_tmp_dir}"
     trap - EXIT HUP INT TERM
 
-    sudo chown "${APP_UID}:${APP_GID}" "${CERT_FILE}" || die "Failed to update ownership on ${CERT_FILE}"
+    as_root chown "${APP_UID}:${APP_GID}" "${CERT_FILE}" || die "Failed to update ownership on ${CERT_FILE}"
 }
 
 ensure_data_dir() {
     info "Ensuring ${DATA_DIR} exists"
-    sudo mkdir -p "${DATA_DIR}" || die "Failed to create ${DATA_DIR}"
-    sudo chown "${APP_UID}:${APP_GID}" "${DATA_DIR}" || die "Failed to update ownership on ${DATA_DIR}"
-    sudo chmod 750 "${DATA_DIR}" || die "Failed to update permissions on ${DATA_DIR}"
+    as_root mkdir -p "${DATA_DIR}" || die "Failed to create ${DATA_DIR}"
+    as_root chown "${APP_UID}:${APP_GID}" "${DATA_DIR}" || die "Failed to update ownership on ${DATA_DIR}"
+    as_root chmod 750 "${DATA_DIR}" || die "Failed to update permissions on ${DATA_DIR}"
 }
 
 is_data_dir_empty() {
-    [ -z "$(sudo find "${DATA_DIR}" -mindepth 1 -maxdepth 1 -print -quit)" ]
+    [ -z "$(as_root find "${DATA_DIR}" -mindepth 1 -maxdepth 1 -print -quit)" ]
 }
 
 restore_from_backup() {
@@ -212,30 +225,30 @@ restore_from_backup() {
     restore_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/keyserver-restore.XXXXXX")" || die "Failed to create a temporary directory"
     restore_repo_dir="${restore_tmp_dir}/repo"
 
-    trap 'sudo rm -rf "${restore_tmp_dir}"' EXIT HUP INT TERM
+    trap 'as_root rm -rf "${restore_tmp_dir}"' EXIT HUP INT TERM
 
     # Runs as root because the deploy key is owned by the app UID with mode 600.
-    sudo env GIT_SSH_COMMAND="ssh -i '${BACKUP_SSH_KEY}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='${restore_tmp_dir}/known_hosts'" \
+    as_root env GIT_SSH_COMMAND="ssh -i '${BACKUP_SSH_KEY}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='${restore_tmp_dir}/known_hosts'" \
         git clone -q "${BACKUP_REPO}" "${restore_repo_dir}" || die "Failed to clone ${BACKUP_REPO}"
 
-    sudo rm -rf "${restore_repo_dir}/.git" || die "Failed to remove the clone's git metadata"
-    sudo cp -a "${restore_repo_dir}/." "${DATA_DIR}/" || die "Failed to copy the backup into ${DATA_DIR}"
-    sudo chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}" || die "Failed to update ownership on ${DATA_DIR}"
+    as_root rm -rf "${restore_repo_dir}/.git" || die "Failed to remove the clone's git metadata"
+    as_root cp -a "${restore_repo_dir}/." "${DATA_DIR}/" || die "Failed to copy the backup into ${DATA_DIR}"
+    as_root chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}" || die "Failed to update ownership on ${DATA_DIR}"
     # cp -a copies the clone directory's own mode onto DATA_DIR.
-    sudo chmod 750 "${DATA_DIR}" || die "Failed to update permissions on ${DATA_DIR}"
+    as_root chmod 750 "${DATA_DIR}" || die "Failed to update permissions on ${DATA_DIR}"
 
-    sudo rm -rf "${restore_tmp_dir}"
+    as_root rm -rf "${restore_tmp_dir}"
     trap - EXIT HUP INT TERM
 }
 
 get_volume_device() {
-    sudo docker volume inspect --format '{{ index .Options "device" }}' "${VOLUME_NAME}" 2>/dev/null || true
+    as_root docker volume inspect --format '{{ index .Options "device" }}' "${VOLUME_NAME}" 2>/dev/null || true
 }
 
 ensure_volume() {
     info "Ensuring ${VOLUME_NAME} docker volume exists"
 
-    if sudo docker volume inspect "${VOLUME_NAME}" >/dev/null 2>&1; then
+    if as_root docker volume inspect "${VOLUME_NAME}" >/dev/null 2>&1; then
         existing_device="$(get_volume_device)"
 
         [ "${existing_device}" = "${DATA_DIR}" ] || die "${VOLUME_NAME} exists but is not bound to ${DATA_DIR}"
@@ -243,7 +256,7 @@ ensure_volume() {
         return
     fi
 
-    sudo docker volume create --driver local \
+    as_root docker volume create --driver local \
         --opt type=none \
         --opt o=bind \
         --opt device="${DATA_DIR}" \
@@ -281,14 +294,14 @@ ensure_volume
 ensure_firewall
 
 info "Pulling docker images"
-sudo docker compose pull || die "Failed to pull docker images"
+as_root docker compose pull || die "Failed to pull docker images"
 
 info "Starting docker compose services"
-sudo docker compose up -d || die "Failed to start docker compose services"
+as_root docker compose up -d --remove-orphans || die "Failed to start docker compose services"
 
 # Ingress/egress lockdown (nftables tables); observation mode unless
 # KEYS_FIREWALL_ENFORCE=true in .env. See README.md, "Host firewall".
 info "Configuring the host firewall"
-sudo "${BASEDIR}/firewall/configure" || die "Failed to configure the host firewall"
+as_root "${BASEDIR}/firewall/configure" || die "Failed to configure the host firewall"
 
 success "Install complete"

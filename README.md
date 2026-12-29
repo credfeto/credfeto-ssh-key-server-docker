@@ -15,6 +15,33 @@ Use these scripts from the repository root:
 ./list-keys
 ```
 
+## Scheduled updates
+
+`update` installs and enables `keys-update.timer`, which runs `update` as root through `keys-update.service` once an hour, at a fixed minute with no random delay. Nothing else updates the containers.
+
+Each run:
+
+1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
+2. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed. A run with nothing new recreates nothing.
+3. When run by hand, or when the pull brought new commits, runs `install` too (env defaults, data directory, certificate, firewall).
+4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+
+A manual `update` and the timer both hold `/run/keys-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+
+| Variable              | Required | Default                              | Description                                                         |
+|-----------------------|----------|--------------------------------------|---------------------------------------------------------------------|
+| `UPDATE_MINUTE`       | No       | minute of `WATCHTOWER_SCHEDULE`, `0` | Minute past each hour (`0`-`59`) at which `keys-update.timer` runs. |
+
+When `UPDATE_MINUTE` is unset, the minute comes from the minute field of an old `WATCHTOWER_SCHEDULE` still in `.env` (`0 17 * * * *` or `17 * * * *` gives minute `17`), so a host keeps its old Watchtower slot without an `.env` edit; with neither set, the timer runs on the hour. After changing `UPDATE_MINUTE`, run `./update` to apply it.
+
+To update by hand and check the timer:
+
+```bash
+./update
+systemctl list-timers keys-update.timer
+journalctl -u keys-update.service --since -1d
+```
+
 ## Key management
 
 These scripts manage the keys held by the running `ssh-key-server` container. Each one runs the server's admin CLI (`/usr/src/app/Credfeto.Keys.Server`) inside the container with `sudo docker compose exec`, as the container's runtime user (UID/GID `1654`), and requires `docker`, `sudo` and an existing `.env` (run `./install` first).
@@ -98,7 +125,6 @@ The `git-backup` sidecar backs up the key data to a private GitHub repository us
 - HTTP is published on `${PORT:-8080}` and mapped to container port `8080` for HTTP/1.1 and HTTP/2 cleartext.
 - HTTPS is published on `${HTTPS_PORT:-8081}` and mapped to container port `8081` for HTTP/1.1, HTTP/2, and HTTP/3.
 - `install` opens the configured HTTP and HTTPS ports (including UDP on the HTTPS port for HTTP/3) to private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`) via `firewall-cmd` when `firewalld` is present. Those zone rules do not filter the published container ports (Docker translates them before firewalld's rules run); the host firewall below does.
-- Watchtower is included to keep the deployment up-to-date.
 
 ## Host firewall
 
@@ -108,7 +134,7 @@ The `git-backup` sidecar backs up the key data to a private GitHub repository us
 |--------------------------------------|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `key_ingress` (nftables)             | LAN -> published ports      | the HTTP and HTTPS ports (tcp and udp) from the reverse proxies only, since every host's sshd looks keys up through `keys.markridgwell.com`                                                 |
 | `host_out` (nftables `key_egress`)   | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies, journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, chaotic-aur, pkgstats, the Arch WKD, ICMP |
-| `docker_fwd` (nftables `key_egress`) | containers -> outside world | DNS, HTTPS to the proxies, GitHub over SSH (git-backup) and HTTPS, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                                          |
+| `docker_fwd` (nftables `key_egress`) | containers -> outside world | DNS, HTTPS to the proxies, GitHub over SSH (git-backup) and HTTPS, ghcr.io, Docker Hub and Cloudflare                                                                                       |
 
 SSH to the host is left to the host's base configuration.
 
@@ -117,7 +143,7 @@ Ingress is an nftables table of its own (`firewall/ingress.nft.template`, loaded
 Two timers keep it current:
 
 - `keys-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-- `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
+- `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container and compose changes are applied by `keys-update.timer` (see [Scheduled updates](#scheduled-updates)).
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 

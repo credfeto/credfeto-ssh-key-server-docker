@@ -1,5 +1,19 @@
 #!/bin/sh
 
+# Brings the key server up to date with this repo and its images: pulls the
+# checkout (re-running itself once if that changed it), then pulls the images
+# and recreates only the containers whose image or config changed.
+#
+# Run it by hand as a user with sudo, or as root. keys-update.timer runs it as
+# root every hour at UPDATE_MINUTE (see README.md, "Scheduled updates"); this
+# script installs and enables that timer itself. A manual run and the timer
+# never overlap: both hold /run/keys-update.lock.
+#
+# A run from the timer with nothing new pulls, finds nothing to do and exits 0.
+# A manual run, or any run that pulled new commits, also runs ./install (env
+# defaults, data dir, certificate, firewall). Any failure exits non-zero, so a
+# failed scheduled run shows in `systemctl --failed`.
+
 set -eu
 
 die() {
@@ -7,8 +21,25 @@ die() {
     exit 1
 }
 
+success() {
+    printf '\n\033[32m✓\033[0m %s\n' "$*"
+}
+
 info() {
     printf '\n\033[32m→\033[0m %s\n' "$*"
+}
+
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
+
+# Root (the timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
+    fi
 }
 
 require_env_file() {
@@ -21,10 +52,138 @@ require_hmac_secret() {
     [ -n "${hmac_secret}" ] || die "CHALLENGE_HMAC_SECRET is not set in ${ENV_FILE}"
 }
 
-BASEDIR="$(dirname "$(readlink -f "$0")")"
-ENV_FILE="${BASEDIR}/.env"
+# The last assignment of $1 in .env, trimmed and without surrounding quotes.
+env_value() {
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" 2>/dev/null | tail -n 1 | cut -d= -f2- |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 
-info "Script dir: ${BASEDIR}"
+# Prints the minute (00-59) keys-update.timer fires at: UPDATE_MINUTE, else the
+# minute field of the host's old WATCHTOWER_SCHEDULE (a 6-field cron with
+# seconds, "0 17 * * * *", or a 5-field one, "17 * * * *"), so a host keeps its
+# old slot without an .env edit; else DEFAULT_UPDATE_MINUTE.
+update_minute() {
+    minute="$(env_value UPDATE_MINUTE)"
+    source_name="UPDATE_MINUTE"
+
+    if [ -z "${minute}" ]; then
+        schedule="$(env_value WATCHTOWER_SCHEDULE)"
+        source_name="WATCHTOWER_SCHEDULE"
+
+        # The fields hold '*', which must not glob.
+        set -f
+        # shellcheck disable=SC2086 # intentional word splitting into the cron fields
+        set -- ${schedule}
+        set +f
+
+        case "$#" in
+            6) minute="$2" ;;
+            5) minute="$1" ;;
+            0) minute="" ;;
+            *) die "WATCHTOWER_SCHEDULE in ${ENV_FILE} is not a 5 or 6 field cron expression - set UPDATE_MINUTE" ;;
+        esac
+    fi
+
+    if [ -z "${minute}" ]; then
+        minute="${DEFAULT_UPDATE_MINUTE}"
+        source_name="the default"
+    fi
+
+    case "${minute}" in
+        [0-9]) minute="0${minute}" ;;
+        [0-5][0-9]) ;;
+        *) die "The update minute from ${source_name} is '${minute}', not a single minute 0-59 - set UPDATE_MINUTE in ${ENV_FILE}" ;;
+    esac
+
+    printf '%s\n' "${minute}"
+}
+
+# Runs git in the checkout. As root, git runs as the checkout's owner, so a
+# scheduled pull neither trips git's safe.directory ownership check nor leaves
+# root-owned files in .git that a later pull by that user could not replace.
+repo_git() {
+    if is_root && [ "${REPO_OWNER}" != "root" ]; then
+        command -v runuser >/dev/null 2>&1 || die "runuser is required to run git as ${REPO_OWNER}"
+        owner_home="$(getent passwd "${REPO_OWNER}" | cut -d: -f6)"
+        [ -n "${owner_home}" ] || die "Could not find the home directory of ${REPO_OWNER}"
+        runuser -u "${REPO_OWNER}" -- env HOME="${owner_home}" git -C "${BASEDIR}" "$@"
+    else
+        git -C "${BASEDIR}" "$@"
+    fi
+}
+
+# Installs a unit file when it differs from the installed one. Prints its name
+# when it changed.
+install_unit() {
+    source_file="$1"
+    unit="$2"
+    target="${SYSTEMD_DIR}/${unit}"
+
+    if [ -f "${target}" ] && cmp -s "${source_file}" "${target}"; then
+        return
+    fi
+
+    as_root install -m 644 "${source_file}" "${target}" || die "Failed to install ${target}"
+    printf '%s\n' "${unit}"
+}
+
+ensure_update_timer() {
+    minute="$(update_minute)"
+
+    as_root ln -sfn "${SELF}" "${UPDATE_LINK}" || die "Failed to link ${UPDATE_LINK}"
+
+    timer_tmp="$(mktemp "${TMPDIR:-/tmp}/keys-update.timer.XXXXXX")" || die "Failed to create a temporary file"
+    trap 'rm -f "${timer_tmp}"' EXIT HUP INT TERM
+    sed -e "s|@UPDATE_MINUTE@|${minute}|g" "${BASEDIR}/systemd/keys-update.timer" > "${timer_tmp}" ||
+        die "Failed to render keys-update.timer"
+
+    changed="$(install_unit "${BASEDIR}/systemd/keys-update.service" keys-update.service)"
+    changed="${changed}$(install_unit "${timer_tmp}" keys-update.timer)"
+
+    rm -f "${timer_tmp}"
+    trap - EXIT HUP INT TERM
+
+    if [ -n "${changed}" ]; then
+        info "Installing keys-update.timer (hourly at minute ${minute})"
+        as_root systemctl daemon-reload || die "Failed to reload systemd"
+        as_root systemctl enable keys-update.timer >/dev/null 2>&1 || die "Failed to enable keys-update.timer"
+        # Restarting the timer leaves a running keys-update.service alone.
+        as_root systemctl restart keys-update.timer || die "Failed to start keys-update.timer"
+        return
+    fi
+
+    as_root systemctl is-enabled --quiet keys-update.timer ||
+        as_root systemctl enable keys-update.timer >/dev/null 2>&1 || die "Failed to enable keys-update.timer"
+    as_root systemctl is-active --quiet keys-update.timer ||
+        as_root systemctl start keys-update.timer || die "Failed to start keys-update.timer"
+}
+
+SELF="$(readlink -f "$0")"
+BASEDIR="$(dirname "${SELF}")"
+ENV_FILE="${BASEDIR}/.env"
+# Keep in sync with systemd/keys-update.service.
+LOCK_FILE="/run/keys-update.lock"
+UPDATE_LINK="/usr/local/sbin/keys-update"
+SYSTEMD_DIR="/etc/systemd/system"
+DEFAULT_UPDATE_MINUTE="00"
+
+# --- One run at a time. keys-update.service takes the lock itself and sets
+# KEYS_UPDATE_LOCKED; a manual run takes it here and runs this script again
+# under it.
+if [ "${KEYS_UPDATE_LOCKED:-}" != "1" ]; then
+    command -v flock >/dev/null 2>&1 || die "flock is required"
+
+    if ! is_root; then
+        # Only root can create files in /run; anyone can lock an existing one.
+        command -v sudo >/dev/null 2>&1 || die "sudo is required"
+        sudo touch "${LOCK_FILE}" || die "Failed to create ${LOCK_FILE}"
+    fi
+
+    lock_status=0
+    KEYS_UPDATE_LOCKED=1 flock -n -E 75 "${LOCK_FILE}" "${SELF}" "$@" || lock_status=$?
+    [ "${lock_status}" -ne 75 ] || die "Another update is already running (${LOCK_FILE} is locked)"
+    exit "${lock_status}"
+fi
 
 cd "${BASEDIR}" || die "Could not change to ${BASEDIR}"
 
@@ -32,8 +191,34 @@ require_env_file
 require_hmac_secret
 
 command -v git >/dev/null 2>&1 || die "git is required"
+command -v docker >/dev/null 2>&1 || die "docker is required"
+is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
 
-info "Updating repo"
-git pull --ff-only || die "Failed to pull latest changes"
+REPO_OWNER="$(stat -c %U "${BASEDIR}/.git")" || die "Could not find the owner of ${BASEDIR}/.git"
 
-"${BASEDIR}/install"
+# --- Pull the checkout; a run that changed it re-runs itself once, so the
+# rest of the run is the new script.
+if [ "${KEYS_UPDATE_PULLED:-}" != "1" ]; then
+    before="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+    repo_git pull --ff-only --quiet || die "Failed to pull latest changes"
+    after="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+
+    if [ "${before}" != "${after}" ]; then
+        info "Repo updated from ${before} to ${after}; re-running the new ./update"
+        exec env KEYS_UPDATE_PULLED=1 KEYS_UPDATE_CHANGED=1 "${SELF}" "$@"
+    fi
+fi
+
+# --- Bring the stack up to date. ./install (which ends with docker compose
+# pull and up) runs on a manual run or when the repo changed; a scheduled run
+# with no new commits only pulls images and recreates what changed.
+if [ "${KEYS_UPDATE_CHANGED:-}" = "1" ] || [ "${KEYS_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    "${BASEDIR}/install" || die "Failed to install"
+else
+    as_root docker compose pull --quiet || die "Failed to pull docker images"
+    as_root docker compose up -d --remove-orphans || die "Failed to start docker compose services"
+fi
+
+ensure_update_timer
+
+success "Update complete"
