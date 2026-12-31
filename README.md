@@ -22,7 +22,7 @@ Use these scripts from the repository root:
 Each run:
 
 1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
-2. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed. A run with nothing new recreates nothing.
+2. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed. A run with nothing new recreates nothing. Then removes dangling images (`docker image prune -f`), leaving tagged and in-use images.
 3. When run by hand, or when the pull brought new commits, runs `install` too (env defaults, data directory, certificate, firewall).
 4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
 

@@ -219,6 +219,11 @@ else
     as_root docker compose up -d --remove-orphans || die "Failed to start docker compose services"
 fi
 
+# A pull that moves a tag leaves the previous image dangling once up -d
+# recreates the container. Prune only dangling images (no -a), so nothing in
+# use and nothing tagged is removed.
+as_root docker image prune -f >/dev/null || die "Failed to prune dangling docker images"
+
 ensure_update_timer
 
 success "Update complete"
