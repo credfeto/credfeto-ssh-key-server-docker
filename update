@@ -7,7 +7,8 @@
 # Run it by hand as a user with sudo, or as root. keys-update.timer runs it as
 # root every hour at UPDATE_MINUTE (see README.md, "Scheduled updates"); this
 # script installs and enables that timer itself. A manual run and the timer
-# never overlap: both hold /run/keys-update.lock.
+# never overlap: both hold /run/keys-update.lock. firewall/sync, which pulls
+# the checkout too, holds it as well.
 #
 # A run from the timer with nothing new pulls, finds nothing to do and exits 0.
 # A manual run, or any run that pulled new commits, also runs ./install (env
@@ -161,7 +162,7 @@ ensure_update_timer() {
 SELF="$(readlink -f "$0")"
 BASEDIR="$(dirname "${SELF}")"
 ENV_FILE="${BASEDIR}/.env"
-# Keep in sync with systemd/keys-update.service.
+# Keep in sync with systemd/keys-update.service and firewall/sync.
 LOCK_FILE="/run/keys-update.lock"
 UPDATE_LINK="/usr/local/sbin/keys-update"
 SYSTEMD_DIR="/etc/systemd/system"

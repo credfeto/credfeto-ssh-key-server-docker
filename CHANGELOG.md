@@ -17,6 +17,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Git backup sidecar that backs up the key data to a GitHub repository using a deploy key (#27)
 - Added add-key, delete-key and list-keys scripts to manage the key server's keys, with docs (#29)
 ### Fixed
+- keys-update and keys-firewall-sync share one lock, so concurrent pulls no longer fail (#52)
 - The egress script takes a lock and uses a unique temp file so concurrent runs no longer fail
 - Firewall: resolved CDN-fronted destinations stay allowed for 7 days after last seen
 - Set persist-credentials on checkout steps and fix zizmor findings
