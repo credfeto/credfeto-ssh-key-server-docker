@@ -23,8 +23,10 @@ Each run:
 
 1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
 2. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed. A run with nothing new recreates nothing. Then removes dangling images (`docker image prune -f`), leaving tagged and in-use images.
-3. When run by hand, or when the pull brought new commits, runs `install` too (env defaults, data directory, certificate, firewall).
+3. When run by hand, or when the checkout is at a commit `update` has not applied yet, runs `install` too (env defaults, data directory, certificate, firewall).
 4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+
+`keys-firewall-sync` pulls the same checkout, so its pull can bring new commits in before the timer's run. `update` therefore compares HEAD with the commit the last successful run applied, kept in the root-owned `/var/lib/credfeto-ssh-key-server/update-applied-head`, rather than only with what its own pull brought. It writes that file at the very end of a successful run, so a failed run sets up the host again next time. The first run with no state file sets up the host once.
 
 A manual `update` and the timer both hold `/run/keys-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. `keys-firewall-sync` holds the same lock while it runs: the timer's run waits up to 2 minutes for it, and a sync run that finds `update` running is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
 

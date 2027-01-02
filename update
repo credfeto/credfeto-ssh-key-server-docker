@@ -10,10 +10,11 @@
 # never overlap: both hold /run/keys-update.lock. firewall/sync, which pulls
 # the checkout too, holds it as well.
 #
-# A run from the timer with nothing new pulls, finds nothing to do and exits 0.
-# A manual run, or any run that pulled new commits, also runs ./install (env
-# defaults, data dir, certificate, firewall). Any failure exits non-zero, so a
-# failed scheduled run shows in `systemctl --failed`.
+# A run from the timer with nothing new only pulls the images and recreates
+# what changed. A manual run, or any run where the checkout is at a commit this
+# script has not applied yet, also runs ./install (env defaults, data dir,
+# certificate, firewall). Any failure exits non-zero, so a failed scheduled
+# run shows in `systemctl --failed`.
 
 set -eu
 
@@ -167,6 +168,9 @@ LOCK_FILE="/run/keys-update.lock"
 UPDATE_LINK="/usr/local/sbin/keys-update"
 SYSTEMD_DIR="/etc/systemd/system"
 DEFAULT_UPDATE_MINUTE="00"
+# The commit the last successful run set up the host for. Keep the directory
+# in sync with firewall/configure.
+APPLIED_HEAD_FILE="/var/lib/credfeto-ssh-key-server/update-applied-head"
 
 # --- One run at a time. keys-update.service takes the lock itself and sets
 # KEYS_UPDATE_LOCKED; a manual run takes it here and runs this script again
@@ -206,14 +210,25 @@ if [ "${KEYS_UPDATE_PULLED:-}" != "1" ]; then
 
     if [ "${before}" != "${after}" ]; then
         info "Repo updated from ${before} to ${after}; re-running the new ./update"
-        exec env KEYS_UPDATE_PULLED=1 KEYS_UPDATE_CHANGED=1 "${SELF}" "$@"
+        exec env KEYS_UPDATE_PULLED=1 "${SELF}" "$@"
     fi
 fi
 
+# --- firewall/sync pulls this checkout too, so "new commits" means a HEAD this
+# script has not applied yet, not just what this run's pull brought.
+head="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+applied="$(cat "${APPLIED_HEAD_FILE}" 2>/dev/null || true)"
+
+setup=0
+if [ "${head}" != "${applied}" ] || [ "${KEYS_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    setup=1
+fi
+
 # --- Bring the stack up to date. ./install (which ends with docker compose
-# pull and up) runs on a manual run or when the repo changed; a scheduled run
-# with no new commits only pulls images and recreates what changed.
-if [ "${KEYS_UPDATE_CHANGED:-}" = "1" ] || [ "${KEYS_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+# pull and up) sets up the host on a manual run or when HEAD is not applied
+# yet; a scheduled run with nothing new only pulls images and recreates what
+# changed.
+if [ "${setup}" = "1" ]; then
     "${BASEDIR}/install" || die "Failed to install"
 else
     as_root docker compose pull --quiet || die "Failed to pull docker images"
@@ -226,5 +241,10 @@ fi
 as_root docker image prune -f >/dev/null || die "Failed to prune dangling docker images"
 
 ensure_update_timer
+
+# Recorded only now, so a run that failed earlier sets up the host again next
+# time.
+as_root install -d -m 755 "$(dirname "${APPLIED_HEAD_FILE}")" || die "Failed to create $(dirname "${APPLIED_HEAD_FILE}")"
+printf '%s\n' "${head}" | as_root tee "${APPLIED_HEAD_FILE}" >/dev/null || die "Failed to record the applied commit"
 
 success "Update complete"
