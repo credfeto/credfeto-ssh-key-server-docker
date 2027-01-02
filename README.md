@@ -26,7 +26,7 @@ Each run:
 3. When run by hand, or when the pull brought new commits, runs `install` too (env defaults, data directory, certificate, firewall).
 4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
 
-A manual `update` and the timer both hold `/run/keys-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+A manual `update` and the timer both hold `/run/keys-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. `keys-firewall-sync` holds the same lock while it runs: the timer's run waits up to 2 minutes for it, and a sync run that finds `update` running is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
 
 | Variable              | Required | Default                              | Description                                                         |
 |-----------------------|----------|--------------------------------------|---------------------------------------------------------------------|
@@ -143,7 +143,7 @@ Ingress is an nftables table of its own (`firewall/ingress.nft.template`, loaded
 Two timers keep it current:
 
 - `keys-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-- `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container and compose changes are applied by `keys-update.timer` (see [Scheduled updates](#scheduled-updates)).
+- `keys-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. It skips a run while `update` is running, since that run pulls and applies the firewall itself. Container and compose changes are applied by `keys-update.timer` (see [Scheduled updates](#scheduled-updates)).
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 
